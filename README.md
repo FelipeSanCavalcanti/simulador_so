@@ -1,6 +1,6 @@
 # Simulador de Sistema Operacional
 
-Este projeto é um simulador de um Sistema Operacional, desenvolvido para a disciplina de **Sistemas Operacionais** para o curso de **Licenciatura em Computação** da **UFRPE**. O objetivo é simular o funcionamento lógico de diretórios em árvore, a camada física de alocação de blocos em um disco rígido virtual, operações de hardware, a camada de segurança e o gerenciamento de memória do sistema.
+Este projeto é um simulador de um Sistema Operacional, desenvolvido para a disciplina de **Sistemas Operacionais** para o curso de **Licenciatura em Computação** da **UFRPE**. O objetivo é simular o funcionamento lógico de diretórios em árvore, a camada física de alocação de blocos em um disco rígido virtual, operações de hardware, a camada de segurança, o gerenciamento de memória e o escalonamento de processos e threads do sistema.
 
 ## Equipe
 - Andresa Americo Rodrigues de Araujo
@@ -79,11 +79,36 @@ Este projeto é um simulador de um Sistema Operacional, desenvolvido para a disc
   Reservada), além de rotina de compactação (`memory_compact --reserved`) que
   realoca processos críticos para eliminar a fragmentação externa.
 
+### Etapa 5: Gerenciamento de Processos, Threads e Escalonamento de CPU
+- **Criação de Processos com Perfil de I/O (Syscalls Embutidas):** criação de
+  Blocos de Controle de Processo (PCB) definindo nome, *burst time*, prioridade,
+  tipo (`critical` ou `normal`) e agendamento de chamadas de sistema (`read_disk`
+  em instante fixo com duração de bloqueio ou eventos aleatórios `random`).
+- **Gestão Explícita do Ciclo de Vida:** controle completo das transições de
+  estado `NOVO -> PRONTO -> EXECUTANDO -> BLOQUEADO -> CONCLUÍDO`, consultável a
+  qualquer momento via `ps`.
+- **Referências Dinâmicas a Páginas e Atualização da RAM:** durante o ciclo de
+  instrução (`run_simulation`), o processo referencia páginas virtuais em tempo
+  real, atualiza o histórico `LRU`, dispara substituições/Swap em caso de
+  *Page Fault* e exibe o quadro resumido das molduras da RAM Dinâmica.
+- **Bloqueio Automático (Syscalls e Exclusão Mútua):** transição automática de
+  `EXECUTANDO` para `BLOQUEADO` quando a CPU atinge o instante agendado de uma
+  Syscall de E/S ou quando uma thread disputa um **Mutex** já ocupado por outra
+  thread em região crítica (`thread_mutex`).
+- **Escalonamento Combinado (Prioridades + Round-Robin):** escalonador preemptivo
+  `Priority_RR` organizado em filas de prioridade, onde processos de mesmo nível
+  compartilham a CPU via **Round-Robin** com quantum configurável.
+- **Relatório de Métricas do Sistema:** cálculo e exibição tabular de **Tempo de
+  Espera (WT)**, **Turnaround Time (TAT)**, **Tempo Médio de Espera (AWT)**,
+  **Tempo Médio de Retorno (ATT)**, **Trocas de Contexto Totais** e
+  **Utilização Global da CPU**.
+
 ## Arquitetura do Projeto
 
     simulador_so/
     ├── README.md
     ├── main.py                 # Interface de linha de comando (CLI)
+    ├── teste_escalonamento.py  # Testes isolados do escalonador de disco
     └── fs_simulador/
         ├── __init__.py
         ├── ambiente.py         # Boot: usuários/grupos e árvore de demonstração
@@ -94,6 +119,7 @@ Este projeto é um simulador de um Sistema Operacional, desenvolvido para a disc
         ├── io_scheduler.py     # Gerenciamento de E/S (FCFS, SSTF, SCAN, C-SCAN)
         ├── memory_manager.py   # Controlador híbrido de memória e integração com Swap
         ├── node.py             # Nós com dono, grupo, modo e metadados de cripto
+        ├── process_manager.py  # PCB, ciclo de vida, Syscalls, Mutex e Priority_RR
         ├── raid.py             # Controladora RAID 5 e tolerância a falhas
         ├── reserved_memory.py  # Área reservada contígua, frag. externa e compactação
         ├── security.py         # Usuários, grupos, senhas, privilégios, ACL, logs
@@ -158,9 +184,13 @@ com `segredo.txt` e `notas.txt` em `/home/carlos`.
 - `execute_step --process <nome> --instruction "LOAD_DATA Página <n>"` - Simula instrução de acesso à memória, tratando Page Faults e Swapping
 - `page_algorithm <LRU|SECOND_CHANCE>` - Seleciona o algoritmo de substituição de páginas
 
-### Geral
-- `help` - Ajuda
-- `exit` - Encerra o simulador
+### Etapa 5
+- `create_process --name <nome> --burst <ms> --priority <n> [--syscall "read_disk at 3ms (duration: 4ms)"|"random"]` - Cria processo (PCB) com perfil de I/O e o coloca na fila `PRONTO`
+- `run_simulation --process <nome> --steps <n>` - Executa ciclos de instrução com referências dinâmicas a páginas, atualização LRU e disparo de Syscalls
+- `thread_mutex --process <nome> --thread <T> --resource <recurso> --action <lock|unlock> [--at <ms>]` - Simula concorrência de threads e bloqueio automático por Mutex
+- `schedule --algorithm Priority_RR --quantum <ms>` - Executa o escalonamento combinado (Prioridades + Round-Robin) e exibe o relatório de métricas finais
+- `ps` - Exibe a Tabela de Controle de Processos (PCB) com estados e burst restante
+- `help` / `exit` - Ajuda / encerra o simulador
 
 ## Exemplos de uso
 
@@ -239,37 +269,86 @@ um bloco de dados mostrado por `fs_status`); depois rode `antivirus_scan /`.
     [2.0 MB - 4.0 MB] : Bloco Livre Contíguo (2048 KB) [LIVRE]
     Resultado: Fragmentação externa eliminada. Maior bloco contíguo: 2048 KB.
 
-### Memória Virtual, Fragmentação Interna e Substituição LRU (Exemplo 4.2)
+### Processos com Syscalls, Referências a Páginas, Mutex e Escalonamento (Etapa 5)
 
-    > create_process --name "App_Navegador" --size 10KB --type normal
-    [CRIAÇÃO DE PROCESSO NÃO CRÍTICO - MEMÓRIA VIRTUAL]
-    Tamanho do Processo : 10 KB (10240 Bytes)
-    Tamanho da Página   : 4 KB (4096 Bytes)
-    Cálculo de Páginas  : 2.5 -> Requer 3 Páginas Lógicas (Páginas 0, 1, 2).
+    > create_process --name "App_Web" --burst 8ms --priority 1 --syscall "read_disk at 3ms (duration: 4ms)"
+    [CRIAÇÃO DE PROCESSO] PID: 101 | Nome: App_Web | Prioridade: 1 (Alta)
+    Alocação      : Memória Virtual Paginada (Tabela de Páginas criada)
+    Syscall/I/O   : Agendada para t=3ms (Duração do Bloqueio: 4ms)
+    Estado Inicial: PRONTO
 
-    --- ANÁLISE DE FRAGMENTAÇÃO INTERNA ---
-    Página Lógica 0 : 4096 Bytes ocupados (100%)
-    Página Lógica 1 : 4096 Bytes ocupados (100%)
-    Página Lógica 2 : 2048 Bytes ocupados (50%)
-    Fragmentação Interna Total: 2048 Bytes de desperdício na Página Lógica 2.
-    Status: Tabela de Páginas gerada sem alocar molduras na RAM (Alocação por demanda).
+    > create_process --name "App_Render" --burst 5ms --priority 2 --syscall "random"
+    [CRIAÇÃO DE PROCESSO] PID: 102 | Nome: App_Render | Prioridade: 2 (Média/Baixa)
+    Alocação      : Memória Virtual Paginada (Tabela de Páginas criada)
+    Syscall/I/O   : Evento Aleatório Habilitado
+    Estado Inicial: PRONTO
 
-    > execute_step --process App_Navegador --instruction "LOAD_DATA Página 1"
-    > translate_address --process App_Navegador --page 1
-    [TRADUÇÃO DE ENDEREÇO: PÁGINA LÓGICA -> MOLDURA FÍSICA]
-    Solicitação: Página Lógica 1 -> Mapeada na Moldura Física 88 (RAM Dinâmica) [HIT]
+    > run_simulation --process App_Web --steps 3
+    --- STEP 1 (t=1ms) | Executando PID 101 ---
+    CPU acessa: Página Lógica 02 -> [RAM: Moldura 05 - HIT] | Histórico LRU: Pág 02 atualizada (t=1ms)
 
-    > execute_step --process App_Navegador --instruction "LOAD_DATA Página 2"
-    [CPU - REFERÊNCIA DE MEMÓRIA EM EXECUÇÃO]
-    App_Navegador requisita acesso à Página Lógica 2 (LOAD_DATA Página 2)...
-    - Consulta Tabela de Páginas -> Página Lógica 2 NÃO ESTÁ NA RAM!
+    --- STEP 2 (t=2ms) | Executando PID 101 ---
+    CPU acessa: Página Lógica 07 -> [RAM: Moldura 12 - HIT] | Histórico LRU: Pág 07 atualizada (t=2ms)
 
-    [PAGE FAULT DETECTADO]: Página Lógica 2 ausente na RAM!
-    Memória RAM cheia. Executando Substituição de Página (Algoritmo LRU):
-    - Analisando histórico de acesso: Página Lógica 0 do PID 102 (PID_102_SystemDaemon) não é usada há 45ms (Mais antiga).
-    - Removendo Página Lógica 0 do PID 102 da RAM -> Salvando no Swap (Disco).
-    - Carregando Página Lógica 2 do App_Navegador na Moldura Física 12 (RAM Dinâmica).
-    - Tabela de Páginas atualizada: Página Lógica 2 ---> Moldura Física 12.
+    --- STEP 3 (t=3ms) | Executando PID 101 ---
+    CPU acessa: Página Lógica 04 -> [PAGE FAULT!]
+    Substituição LRU: Página Lógica 01 do PID 102 (não usada há 30ms) removida para o Swap.
+    Página Lógica 04 alocada na Moldura 08.
+
+    [RESUMO DA GERÊNCIA DE MEMÓRIA (RAM DINÂMICA)]
+    +------------------+---------------+-------------------+---------------------+
+    | Moldura RAM (F)  | Processo/Pág  | Estado de Acesso  | Último Acesso (LRU) |
+    +------------------+---------------+-------------------+---------------------+
+    |    Moldura 05    | PID 101 / P2  | HIT               |      t = 1 ms       |
+    |    Moldura 12    | PID 101 / P7  | HIT               |      t = 2 ms       |
+    |    Moldura 08    | PID 101 / P4  | PAGE FAULT (NEW)  |      t = 3 ms       |
+    +------------------+---------------+-------------------+---------------------+
+
+    --- CONTINUAÇÃO DA EXECUÇÃO (t=3ms) ---
+    [SYSCALL DETECTADA]: PID 101 atingiu a instrução de leitura de disco agendada para t=3ms!
+    - Mudança de Estado: EXECUTANDO -> BLOQUEADO (E/S de Disco).
+    - Tempo de Retorno Previsto do Bloqueio: 4ms (Desbloqueio em t=7ms).
+    - CPU liberada -> Escalonador seleciona próximo processo da Fila de Pronto.
+
+    > thread_mutex --process App_Render --thread T1 --resource Buffer_Video --action lock --at 4ms
+    > thread_mutex --process App_Render --thread T2 --resource Buffer_Video --action lock --at 5ms
+    [CONCORRÊNCIA DE THREADS EM PID 102]
+    [t=5ms] Thread T2 (PID 102) tenta acessar Região Crítica ('Buffer_Video').
+            Mutex [BLOQUEADO por T1]!
+            - Mudança de Estado de T2: EXECUTANDO -> BLOQUEADO (Aguardando Mutex).
+
+    > create_process --name "App_Auth" --burst 4ms --priority 1
+    > schedule --algorithm Priority_RR --quantum 2ms
+    Fila de Pronto Inicial:
+    - Prioridade 1 (Alta ) : [PID 101 (Burst 8ms), PID 103 (Burst 4ms)]
+    - Prioridade 2 (Média/Baixa) : [PID 102 (Burst 5ms)]
+
+    --- LINHA DO TEMPO DA CPU ---
+    [0ms - 2ms] Executando PID 101 | Quantum 2ms expirou -> Volta p/ Fila P1
+    [2ms - 4ms] Executando PID 103 | Quantum 2ms expirou -> Volta p/ Fila P1
+    [4ms - 5ms] Executando PID 101 | Dispara Syscall -> Estado BLOQUEADO (até t=9ms)
+    [5ms - 7ms] Executando PID 103 | PID 103 CONCLUÍDO!
+    [7ms - 9ms] Executando PID 102 | Quantum 2ms expirou -> Volta p/ Fila P2
+    [9ms]      Evento E/S: PID 101 encerra operação -> Estado BLOQUEADO -> PRONTO
+    [9ms - 11ms] Executando PID 101 | Quantum 2ms expirou -> Volta p/ Fila P1
+    [11ms - 13ms] Executando PID 101 | Quantum 2ms expirou -> Volta p/ Fila P1
+    [13ms - 14ms] Executando PID 101 | PID 101 CONCLUÍDO! (Fila P1 VAZIA)
+    [14ms - 16ms] Executando PID 102 | Quantum 2ms expirou -> Volta p/ Fila P2
+    [16ms - 17ms] Executando PID 102 | PID 102 CONCLUÍDO!
+
+    ================ METRICAS FINAIS DO ESCALONADOR ================
+    +----------+------------+---------------+-------------------+---------------------+
+    | Processo | Prioridade | Tempo Chegada | Tempo Espera (WT) | Turnaround Time(TAT)|
+    +----------+------------+---------------+-------------------+---------------------+
+    | PID 101  |     1      |     0 ms      |       6 ms        |        14 ms        |
+    | PID 103  |     1      |     0 ms      |       3 ms        |        7 ms         |
+    | PID 102  |     2      |     0 ms      |       12 ms       |        17 ms        |
+    +----------+------------+---------------+-------------------+---------------------+
+    - Tempo Médio de Espera (AWT)  : 7.00 ms
+    - Tempo Médio de Retorno (ATT) : 12.67 ms
+    - Trocas de Contexto Totais    : 7 trocas
+    - Utilização Global da CPU     : 100%
+    ========================================================================
 
 ## Como executar
 

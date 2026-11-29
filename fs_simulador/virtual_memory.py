@@ -10,8 +10,8 @@ class VirtualMemory:
 
     def __init__(self, page_size=4096, total_frames=4, frame_pool=None):
         self.page_size = page_size
-        # Molduras físicas disponíveis na RAM Dinâmica (ex.: [12, 45, 73, 88])
-        self.frame_pool = frame_pool or [12, 45, 73, 88][:total_frames]
+        # Molduras físicas disponíveis na RAM Dinâmica (ex.: [5, 12, 8, 88])
+        self.frame_pool = frame_pool or [5, 12, 8, 88][:total_frames]
         self.frames = {frame_id: None for frame_id in self.frame_pool}
         self.processes = {}  # process_name -> dados do processo e tabela de páginas
         self.replacement_algorithm = "LRU"  # "LRU" ou "SECOND_CHANCE"
@@ -315,3 +315,119 @@ class VirtualMemory:
             print(f"Páginas em Swap (Memória Secundária)        : {swap_str}")
         else:
             print("Páginas em Swap (Memória Secundária)        : Nenhuma")
+
+    def prewarm_pages(self, process_name, pages):
+        """Garante páginas iniciais mapeadas na RAM para demonstração de HITs antes do Page Fault."""
+        if process_name not in self.processes:
+            return
+        proc = self.processes[process_name]
+        available_frames = [f for f in self.frame_pool if self.frames[f] is None]
+
+        # Se faltar moldura livre, libera temporariamente molduras do daemon inicial
+        if len(available_frames) < len(pages):
+            for f_id in self.frame_pool:
+                occ = self.frames[f_id]
+                if occ and occ["pid"] == 102 and len(available_frames) < len(pages):
+                    occ["present"] = False
+                    occ["frame"] = None
+                    self.frames[f_id] = None
+                    available_frames.append(f_id)
+
+        for p, f_id in zip(pages, available_frames):
+            entry = proc["page_table"][p]
+            if not entry["present"]:
+                entry["present"] = True
+                entry["frame"] = f_id
+                entry["last_used"] = 0
+                entry["lru_ms"] = 0
+                entry["ref_bit"] = 1
+                self.frames[f_id] = entry
+
+    def step_reference(self, process_name, page_num, current_time_ms, swap_callback=None):
+        """Executa uma referência de página durante o ciclo de instrução (Etapa 5)."""
+        proc = self.processes[process_name]
+        entry = proc["page_table"][page_num]
+
+        if entry["present"]:
+            self.page_hits += 1
+            self.access_counter += 1
+            entry["last_used"] = self.access_counter
+            entry["lru_ms"] = current_time_ms
+            entry["ref_bit"] = 1
+            print(
+                f"CPU acessa: Página Lógica {page_num:02d} -> "
+                f"[RAM: Moldura {entry['frame']:02d} - HIT] | "
+                f"Histórico LRU: Pág {page_num:02d} atualizada (t={current_time_ms}ms)"
+            )
+            return {
+                "frame": entry["frame"],
+                "proc_page": f"PID {proc['pid']} / P{page_num}",
+                "status": "HIT",
+                "lru": f"t = {current_time_ms} ms",
+            }
+
+        # PAGE FAULT
+        self.page_faults += 1
+        print(f"CPU acessa: Página Lógica {page_num:02d} -> [PAGE FAULT!]")
+
+        free_frames = [f_id for f_id, occ in self.frames.items() if occ is None]
+        if free_frames:
+            target_frame = free_frames[0]
+        else:
+            victim = min(
+                (occ for occ in self.frames.values() if occ is not None),
+                key=lambda e: e["last_used"],
+            )
+            idle_ms = max(30, current_time_ms - victim.get("lru_ms", 0))
+            target_frame = victim["frame"]
+            victim["present"] = False
+            victim["frame"] = None
+            self.frames[target_frame] = None
+
+            self.swap_area.append({
+                "process": victim["process"],
+                "pid": victim["pid"],
+                "page": victim["page"],
+            })
+            if swap_callback:
+                swap_callback("SWAP_OUT", victim["process"], victim["page"])
+
+            print(
+                f"Substituição LRU: Página Lógica {victim['page']:02d} do PID {victim['pid']} "
+                f"(não usada há {idle_ms}ms) removida para o Swap."
+            )
+
+        if swap_callback:
+            swap_callback("SWAP_IN", process_name, page_num)
+
+        self.access_counter += 1
+        entry["present"] = True
+        entry["frame"] = target_frame
+        entry["last_used"] = self.access_counter
+        entry["lru_ms"] = current_time_ms
+        entry["ref_bit"] = 1
+        self.frames[target_frame] = entry
+
+        print(f"Página Lógica {page_num:02d} alocada na Moldura {target_frame:02d}.")
+        return {
+            "frame": target_frame,
+            "proc_page": f"PID {proc['pid']} / P{page_num}",
+            "status": "PAGE FAULT (NEW)",
+            "lru": f"t = {current_time_ms} ms",
+        }
+
+    @staticmethod
+    def print_ram_summary_table(access_log):
+        if not access_log:
+            return
+        print("\n[RESUMO DA GERÊNCIA DE MEMÓRIA (RAM DINÂMICA)]")
+        print("+------------------+---------------+-------------------+---------------------+")
+        print("| Moldura RAM (F)  | Processo/Pág  | Estado de Acesso  | Último Acesso (LRU) |")
+        print("+------------------+---------------+-------------------+---------------------+")
+        for item in access_log:
+            frame_col = f"Moldura {item['frame']:02d}"
+            print(
+                f"| {frame_col:^16} | {item['proc_page']:^13} | "
+                f"{item['status']:<17} | {item['lru']:^19} |"
+            )
+        print("+------------------+---------------+-------------------+---------------------+")

@@ -81,3 +81,46 @@ class MemoryManager:
         else:
             self.reserved.show_status()
             self.virtual.show_status()
+
+    def register_process_memory(self, name, size_bytes, proc_type="normal", pid=None, quiet=False):
+        """Registra o processo na Área Reservada ou Memória Virtual mantendo sincronia de PID."""
+        proc_type = proc_type.lower()
+        assigned_pid = pid if pid is not None else self.next_pid
+
+        if proc_type == "critical":
+            size_kb = max(1, size_bytes // 1024)
+            self.reserved.allocate(name, size_kb)
+        else:
+            if quiet:
+                import math
+                num_pages = math.ceil(size_bytes / self.virtual.page_size)
+                page_table = {}
+                internal_frag = 0
+                for page_num in range(num_pages):
+                    used = min(size_bytes - (page_num * self.virtual.page_size), self.virtual.page_size)
+                    internal_frag += self.virtual.page_size - used
+                    page_table[page_num] = {
+                        "process": name,
+                        "pid": assigned_pid,
+                        "page": page_num,
+                        "frame": None,
+                        "present": False,
+                        "last_used": 0,
+                        "lru_ms": 0,
+                        "timestamp_ms": 0.0,
+                        "ref_bit": 0,
+                        "used_bytes": used,
+                    }
+                self.virtual.processes[name] = {
+                    "pid": assigned_pid,
+                    "name": name,
+                    "size_bytes": size_bytes,
+                    "num_pages": num_pages,
+                    "internal_frag": internal_frag,
+                    "page_table": page_table,
+                }
+            else:
+                self.virtual.create_process(name, size_bytes, assigned_pid)
+
+        self.process_registry[name] = {"pid": assigned_pid, "type": proc_type}
+        self.next_pid = max(self.next_pid, assigned_pid + 1)

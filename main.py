@@ -6,6 +6,7 @@ from fs_simulador.ambiente import bootstrap
 from fs_simulador.antivirus import AntivirusScanner
 from fs_simulador.filesystem import FileSystem
 from fs_simulador.memory_manager import MemoryManager
+from fs_simulador.process_manager import ProcessManager, parse_time_ms
 from fs_simulador.raid import RAID5Controller
 from fs_simulador.security import (
     AccessDenied,
@@ -99,6 +100,15 @@ translate_address --process P --page <n>                         Traduzir Págin
 execute_step --process P --instruction "LOAD_DATA Página <n>"    Simular acesso à memória / Page Fault / Swap
 page_algorithm <LRU|SECOND_CHANCE>                               Selecionar política de substituição
 
+========== ETAPA 5: PROCESSOS, THREADS E ESCALONAMENTO ==========
+create_process --name "P" --burst 8ms --priority 1 [--syscall "..."]
+                                                                 Criar processo com perfil de I/O (PCB)
+run_simulation --process P --steps 3                             Executar ciclos com refs. de página e Syscall
+thread_mutex --process P --thread T1 --resource R --action <lock|unlock> [--at 4ms]
+                                                                 Simular concorrência e bloqueio por Mutex
+schedule --algorithm Priority_RR --quantum 2ms                   Escalonar filas de prioridade + Round-Robin
+ps                                                               Exibir Tabela de Controle de Processos (PCB)
+
 ========== GERAL ==========
 help                            Mostrar comandos
 exit                            Encerrar simulador
@@ -120,11 +130,12 @@ def main():
     raid = RAID5Controller()
     scanner = AntivirusScanner(fs, security)
     mem = MemoryManager(filesystem=fs)
+    pm = ProcessManager(memory_manager=mem, filesystem=fs)
 
-    print("==========================================================")
+    print("=================================================================")
     print("   SIMULADOR DE SISTEMA OPERACIONAL")
-    print("   Etapas 1-4: Arquivos | E/S + RAID | Segurança | Memória")
-    print("==========================================================")
+    print("   Etapas 1-5: Arquivos | E/S+RAID | Segurança | Memória | CPU")
+    print("=================================================================")
 
     bootstrap(fs, security)
     print("\nFaça login para operar o sistema. Digite 'help' para os comandos.")
@@ -354,43 +365,56 @@ def main():
                 security.require_session()
                 security.show_logs()
 
-            # ---------- Etapa 4: gerenciamento de memória ----------
+            # ---------- Etapas 4 e 5: processos, memória, mutex e escalonamento ----------
             elif command == "create_process":
                 security.require_session()
 
                 name = options.get("name") or (positional[0] if positional else None)
-                size_str = options.get("size") or (
-                    positional[1] if len(positional) > 1 else None
-                )
-                ptype = str(options.get("type", "normal")).lower()
-
-                if not name or not size_str:
+                if not name:
                     raise ValueError(
-                        'Uso: create_process --name "Processo" --size 512KB --type <critical|normal>'
+                        'Uso: create_process --name "App_Web" --burst 8ms --priority 1 [--syscall "..."]'
                     )
 
+                ptype = str(options.get("type", "normal")).lower()
                 if ptype == "critical":
                     security.require_kernel(
                         f"alocação do processo crítico '{name}' na Área Reservada"
                     )
 
-                mem.create_process(name, parse_size(size_str), ptype)
+                size_bytes = parse_size(options["size"]) if "size" in options else 32768
+                burst_ms = parse_time_ms(options["burst"]) if "burst" in options else 5
+                priority = int(options.get("priority", 2))
+                syscall_spec = options.get("syscall")
+
+                # Se informou --size sem --burst, usa o fluxo detalhado de memória da Etapa 4;
+                # caso contrário, usa o fluxo completo de PCB + Syscalls da Etapa 5.
+                if "size" in options and "burst" not in options:
+                    mem.create_process(name, size_bytes, ptype)
+                else:
+                    pm.create_process(
+                        name=name,
+                        burst_ms=burst_ms,
+                        priority=priority,
+                        proc_type=ptype,
+                        size_bytes=size_bytes,
+                        syscall_spec=syscall_spec,
+                    )
 
             elif command == "terminate_process":
                 security.require_session()
-
                 name = options.get("name") or (positional[0] if positional else None)
-
                 if not name:
                     raise ValueError('Uso: terminate_process --name "Processo"')
 
-                proc_info = mem.process_registry.get(name)
-                if proc_info and proc_info["type"] == "critical":
-                    security.require_kernel(
-                        f"encerramento do processo crítico '{name}'"
-                    )
-
-                mem.terminate_process(name)
+                if name in pm.processes:
+                    if pm.processes[name].proc_type == "critical":
+                        security.require_kernel(f"encerramento do processo crítico '{name}'")
+                    pm.terminate_process(name)
+                else:
+                    proc_info = mem.process_registry.get(name)
+                    if proc_info and proc_info["type"] == "critical":
+                        security.require_kernel(f"encerramento do processo crítico '{name}'")
+                    mem.terminate_process(name)
 
             elif command == "memory_status":
                 security.require_session()
@@ -454,6 +478,38 @@ def main():
                     raise ValueError("Uso: page_algorithm <LRU|SECOND_CHANCE>")
 
                 mem.virtual.set_algorithm(algo)
+
+            elif command == "run_simulation":
+                security.require_session()
+                proc = options.get("process") or (positional[0] if positional else None)
+                steps = int(options.get("steps", 3))
+                if not proc:
+                    raise ValueError("Uso: run_simulation --process <nome> --steps 3")
+                pm.run_simulation(proc, steps=steps)
+
+            elif command == "thread_mutex":
+                security.require_session()
+                proc = options.get("process") or (positional[0] if positional else None)
+                thread = options.get("thread", "T1")
+                resource = options.get("resource", "Buffer_Video")
+                action = str(options.get("action", "lock")).lower()
+                at_ms = parse_time_ms(options["at"]) if "at" in options else None
+
+                if not proc:
+                    raise ValueError(
+                        'Uso: thread_mutex --process App_Render --thread T1 --resource Buffer_Video --action lock'
+                    )
+                pm.thread_mutex_access(proc, thread, resource, action=action, at_ms=at_ms)
+
+            elif command == "schedule":
+                security.require_session()
+                algo = options.get("algorithm", "Priority_RR")
+                quantum = parse_time_ms(options.get("quantum", "2ms"))
+                pm.schedule(algorithm=algo, quantum_ms=quantum)
+
+            elif command == "ps":
+                security.require_session()
+                pm.show_process_table()
 
             # ---------- Etapas 1 e 2: arquivos, E/S e RAID ----------
             elif command == "mkdir":
