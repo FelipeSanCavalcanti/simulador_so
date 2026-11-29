@@ -101,13 +101,12 @@ execute_step --process P --instruction "LOAD_DATA Página <n>"    Simular acesso
 page_algorithm <LRU|SECOND_CHANCE>                               Selecionar política de substituição
 
 ========== ETAPA 5: PROCESSOS, THREADS E ESCALONAMENTO ==========
-create_process --name "P" --burst 8ms --priority 1 [--syscall "..."]
-                                                                 Criar processo com perfil de I/O (PCB)
-run_simulation --process P --steps 3                             Executar ciclos com refs. de página e Syscall
+create_process --name "P" --burst 8ms --priority 1 [--syscall "..."]  Criar processo com perfil de I/O (PCB)
+run_simulation --process P --steps 3                                  Executar ciclos com refs. de página e Syscall
 thread_mutex --process P --thread T1 --resource R --action <lock|unlock> [--at 4ms]
                                                                  Simular concorrência e bloqueio por Mutex
-schedule --algorithm Priority_RR --quantum 2ms                   Escalonar filas de prioridade + Round-Robin
-ps                                                               Exibir Tabela de Controle de Processos (PCB)
+schedule --algorithm Priority_RR --quantum 2ms                        Escalonar filas de prioridade + Round-Robin
+ps                                                                    Exibir Tabela de Controle de Processos (PCB)
 
 ========== GERAL ==========
 help                            Mostrar comandos
